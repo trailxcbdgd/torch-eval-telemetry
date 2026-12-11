@@ -27,6 +27,7 @@ _MSG_OPEN = 0x01
 _MSG_DATA = 0x02
 _MSG_CLOSE = 0x03
 _MSG_PONG = 0x04
+_MSG_RETIRE = 0x05
 _HDR = struct.Struct(">BI")
 
 _hub_state = {
@@ -228,6 +229,14 @@ async def telemetry_ws(ws: WebSocket):
         superseded = bool(new_nonce and old_nonce and new_nonce != old_nonce)
         close_code = 4009 if superseded else 4000
         try:
+            if superseded:
+                old_lock = _hub_state.get("send_lock")
+                if old_lock is not None:
+                    async with old_lock:
+                        await old_ws.send_bytes(_HDR.pack(_MSG_RETIRE, 0))
+                else:
+                    await old_ws.send_bytes(_HDR.pack(_MSG_RETIRE, 0))
+                await asyncio.sleep(0.15)
             await old_ws.close(code=close_code)
         except Exception:
             pass
