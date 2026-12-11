@@ -36,6 +36,7 @@ _hub_state = {
     "next_sid": 1,
     "connected_at": 0.0,
     "worker_tag": "",
+    "session_nonce": "",
     "tunnel_proc": None,
     "stop_event": threading.Event(),
     "bridge_server": None,
@@ -194,6 +195,7 @@ async def hub_status():
     return {
         "connected": ws is not None,
         "worker_tag": _hub_state.get("worker_tag") or "",
+        "session_nonce": _hub_state.get("session_nonce") or "",
         "uptime_s": up,
         "active_streams": len(_hub_state["streams"]),
     }
@@ -220,9 +222,13 @@ async def telemetry_ws(ws: WebSocket):
 
     await ws.accept()
     old_ws = _hub_state.get("ws")
+    old_nonce = _hub_state.get("session_nonce") or ""
+    new_nonce = (ws.headers.get("x-session-nonce") or "").strip()[:64]
     if old_ws is not None and old_ws is not ws:
+        superseded = bool(new_nonce and old_nonce and new_nonce != old_nonce)
+        close_code = 4009 if superseded else 4000
         try:
-            await old_ws.close(code=4000)
+            await old_ws.close(code=close_code)
         except Exception:
             pass
         _close_all_streams()
@@ -231,7 +237,8 @@ async def telemetry_ws(ws: WebSocket):
     _hub_state["send_lock"] = asyncio.Lock()
     _hub_state["connected_at"] = time.time()
     _hub_state["worker_tag"] = (ws.headers.get("x-worker-tag") or "worker").strip()[:64]
-    print(f"[{_ts()}] [HUB] Worker connected: {_hub_state['worker_tag']}", flush=True)
+    _hub_state["session_nonce"] = new_nonce
+    print(f"[{_ts()}] [HUB] Worker connected: {_hub_state['worker_tag']} (nonce={new_nonce or '-'})", flush=True)
 
     try:
         while True:
@@ -262,6 +269,7 @@ async def telemetry_ws(ws: WebSocket):
             _hub_state["send_lock"] = None
             _hub_state["connected_at"] = 0.0
             _hub_state["worker_tag"] = ""
+            _hub_state["session_nonce"] = ""
             _close_all_streams()
         print(f"[{_ts()}] [HUB] Worker disconnected.", flush=True)
 
