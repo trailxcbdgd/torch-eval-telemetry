@@ -48,10 +48,12 @@ def _ts():
     return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
 
 
-def _expected_auth_token():
+def _expected_auth_token(nonce: str = ""):
     sec = os.environ.get("WS_SECRET", "").strip()
     if not sec:
         return ""
+    if nonce:
+        return hashlib.sha256(f"{sec}:{nonce}".encode("utf-8")).hexdigest()
     return hashlib.sha256(f"telemetry:{sec}".encode("utf-8")).hexdigest()
 
 
@@ -215,16 +217,17 @@ async def telemetry_heartbeat(request: Request, seq: int = 0):
 
 @app.websocket("/ws/telemetry")
 async def telemetry_ws(ws: WebSocket):
-    expected = _expected_auth_token()
+    new_nonce = (ws.headers.get("x-session-nonce") or "").strip()[:64]
+    expected_legacy = _expected_auth_token("")
+    expected_nonce = _expected_auth_token(new_nonce) if new_nonce else expected_legacy
     provided = (ws.headers.get("x-stream-token") or ws.query_params.get("token") or "").strip()
-    if expected and provided != expected:
+    if expected_legacy and provided not in (expected_nonce, expected_legacy):
         await ws.close(code=4403)
         return
 
     await ws.accept()
     old_ws = _hub_state.get("ws")
     old_nonce = _hub_state.get("session_nonce") or ""
-    new_nonce = (ws.headers.get("x-session-nonce") or "").strip()[:64]
     if old_ws is not None and old_ws is not ws:
         superseded = bool(new_nonce and old_nonce and new_nonce != old_nonce)
         close_code = 4009 if superseded else 4000
